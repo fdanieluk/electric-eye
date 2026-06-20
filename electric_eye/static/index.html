@@ -194,6 +194,14 @@
     border-radius: 12px; padding: 0.6rem 0.85rem; margin-top: 0.9rem; display: flex; gap: 0.5rem; align-items: center; }
   .soon-pill { font-size: 0.7rem; color: var(--faint); border: 1px solid var(--line); border-radius: 999px; padding: 0.1rem 0.5rem; }
 
+  /* tilt step buttons */
+  .tilt-steps { display: flex; gap: 0.3rem; margin-top: 0.55rem; flex-wrap: wrap; }
+  .tilt-step { flex: 1; min-width: 2.4rem; height: 34px; padding: 0 0.3rem;
+    border: 1px solid var(--line-strong); background: var(--surface); border-radius: 9px;
+    font: inherit; font-size: 0.78rem; color: var(--fg); cursor: pointer; }
+  .tilt-step:hover { border-color: var(--accent); }
+  .tilt-step.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+
   /* ============================ climate / AC ============================ */
   .ac-stats { display: flex; gap: 0.5rem; margin: 0.7rem 0 0.2rem; }
   .ac-stat { flex: 1; background: var(--surface-2); border: 1px solid var(--line); border-radius: 11px; padding: 0.5rem 0.4rem; text-align: center; }
@@ -318,12 +326,18 @@ function deviceKind(id) {           // 'shutter' | 'blind'  (climate handled sep
   return shutterIds().has(String(id)) ? "shutter" : "blind";
 }
 function openPct(id) {              // from state → % open (null if unknown)
-  const v = (stateData[String(id)] || {}).value;
-  const m = v && String(v).match(/(\d+)\s*%/);
-  return m ? Number(m[1]) : null;
+  const s = stateData[String(id)] || {};
+  return s.position != null ? s.position : null;
+}
+function tiltOf(id) {               // from state → tilt value 0-100 (null if unknown)
+  const s = stateData[String(id)] || {};
+  return s.tilt != null ? s.tilt : null;
 }
 function closedPct(id) { const o = openPct(id); return o == null ? null : 100 - o; }  // UI value
 function fmtPos(p) { if (p == null) return "position unknown"; if (p <= 0) return "open"; if (p >= 100) return "closed"; return p + "% closed"; }
+function fmtTilt(t) { if (t == null) return "tilt unknown"; if (t === 0) return "slats closed"; if (t === 100) return "slats open"; return "tilt " + t + "%"; }
+function groupHasTilt(name) { return groupDevices(name).some((id) => typeOf[String(id)] === 7); }
+function groupHasPosition(name) { return groupDevices(name).some((id) => typeOf[String(id)] !== 7); }
 
 function rooms() {  // [name, deviceIds[]] for groups with the room role
   return Object.keys(groups).filter((n) => roleOf(n) === "room").map((n) => [n, groupDevices(n)]);
@@ -338,9 +352,10 @@ function avgClosed(ids) {
 }
 
 /* ---- control ------------------------------------------------------ */
-async function act(scope, key, action, p) {   // scope: 'device' | 'group' ; p = closedPct for 'set'
+async function act(scope, key, action, p) {   // scope: 'device' | 'group' ; p = closedPct for 'set', tilt value for 'tilt'
   const base = scope === "device" ? "/api/devices/" + key : "/api/groups/" + encodeURIComponent(key);
   if (action === "set") return post(base + "/set", { percent: 100 - p });   // → % open
+  if (action === "tilt") return post(base + "/tilt", { value: p });
   return post(base + "/" + action);
 }
 
@@ -496,7 +511,7 @@ function groupCard(name, devs, role) {
   return card;
 }
 
-/* whole-room / whole-floor control: buttons + slider */
+/* whole-room / whole-floor control: buttons + slider + tilt steps */
 function controlBlock(card, roomName, ids, p) {
   const box = el("div", "");
   const row = el("div", "ctl-row");
@@ -506,19 +521,27 @@ function controlBlock(card, roomName, ids, p) {
     mkBtn("", "▼ Close", () => doAction(card, () => runOn(roomName, ids, "down"))),
   );
   box.appendChild(row);
-  box.appendChild(sliderRow(p, (val) => doAction(card, () => runOn(roomName, ids, "set", val))));
+  if (groupHasPosition(roomName)) {
+    box.appendChild(sliderRow(p, (val) => doAction(card, () => runOn(roomName, ids, "set", val))));
+  }
+  if (groupHasTilt(roomName)) {
+    box.appendChild(tiltControls(card, "group", roomName, null));
+  }
   return box;
 }
 
 function deviceRow(d) {
   const row = el("div", "dev");
+  const isTilt = d.type === 7;
   const p = closedPct(d.id);
+  const t = tiltOf(d.id);
+  const shadeHeight = isTilt ? (t != null ? 100 - t : 50) : (p == null ? 50 : p);
   const head = el("div", "dev-head");
-  const win = el("div", "win" + (d.type === 7 ? " tilt" : ""));
-  const shade = el("div", "shade"); shade.style.height = (p == null ? 50 : p) + "%"; win.appendChild(shade);
+  const win = el("div", "win" + (isTilt ? " tilt" : ""));
+  const shade = el("div", "shade"); shade.style.height = shadeHeight + "%"; win.appendChild(shade);
   head.append(win, el("div", "dev-name", esc(d.name)), el("span", "badge", TYPE_LABEL[d.type] || ("type " + d.type)));
   row.appendChild(head);
-  row.appendChild(el("div", "room-sub", fmtPos(p)));
+  row.appendChild(el("div", "room-sub", isTilt ? fmtTilt(t) : fmtPos(p)));
 
   const ctl = el("div", "ctl-row"); ctl.style.marginTop = "0.55rem";
   ctl.append(
@@ -527,17 +550,36 @@ function deviceRow(d) {
     mkBtn("", "▼", () => doAction(row, () => act("device", d.id, "down"), win)),
   );
   row.appendChild(ctl);
-  row.appendChild(sliderRow(p == null ? 50 : p, (val) => doAction(row, () => act("device", d.id, "set", val), win), shade));
 
-  const presets = el("div", "presets");
-  [["Open", 0], ["Almost dark", 97, true], ["Privacy", 50], ["Closed", 100]].forEach(([label, val, hot]) => {
-    const b = el("button", "preset" + (hot ? " hot" : ""));
-    b.innerHTML = `${label} <span class="pv">${val === 0 ? "open" : val === 100 ? "closed" : val + "%"}</span>`;
-    b.addEventListener("click", () => doAction(row, () => act("device", d.id, "set", val), win));
-    presets.appendChild(b);
-  });
-  row.appendChild(presets);
+  if (isTilt) {
+    row.appendChild(tiltControls(row, "device", d.id, t));
+  } else {
+    row.appendChild(sliderRow(p == null ? 50 : p, (val) => doAction(row, () => act("device", d.id, "set", val), win), shade));
+    const presets = el("div", "presets");
+    [["Open", 0], ["Almost dark", 97, true], ["Privacy", 50], ["Closed", 100]].forEach(([label, val, hot]) => {
+      const b = el("button", "preset" + (hot ? " hot" : ""));
+      b.innerHTML = `${label} <span class="pv">${val === 0 ? "open" : val === 100 ? "closed" : val + "%"}</span>`;
+      b.addEventListener("click", () => doAction(row, () => act("device", d.id, "set", val), win));
+      presets.appendChild(b);
+    });
+    row.appendChild(presets);
+  }
   return row;
+}
+
+function tiltControls(card, scope, key, currentTilt) {
+  const STEPS = [0, 30, 40, 50, 60, 70, 80, 90, 100];
+  const wrap = el("div", "");
+  wrap.appendChild(el("div", "role", "Tilt"));
+  const row = el("div", "tilt-steps");
+  STEPS.forEach((v) => {
+    const b = el("button", "tilt-step" + (v === currentTilt ? " active" : ""));
+    b.textContent = v === 0 ? "shut" : v + "%";
+    b.addEventListener("click", () => doAction(card, () => act(scope, key, "tilt", v)));
+    row.appendChild(b);
+  });
+  wrap.appendChild(row);
+  return wrap;
 }
 
 function sliderRow(p, onCommit, shadeEl) {
