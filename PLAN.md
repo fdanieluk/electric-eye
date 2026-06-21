@@ -13,10 +13,20 @@
 - [ ] Device types not visible on room/group cards — only on individual device rows
 - [ ] `deviceKind` returns `'blind'` for the **tilt** kind — backwards under the agreed vocabulary (`Blind` = family; tilt kind = "Tilt blind"). Rename the kind label.
 
+### Core changes needed — type-7 tilt blinds (COSMO_CZR)
+The entire command model for type-7 differs from type-1/3. The existing `_map_percent_for_type` / `control_many_varied` approach was designed for a wrong mental model and must be replaced.
+
+- [x] **Add tilt endpoint** `POST /api/devices/{id}/tilt` with body `{tilt: 0–100}` — sends `X%` to type-7 only; reject on type-1/3
+- [x] **Guard `/set` (position)** — blocks with 400 on type-7 devices/groups, pointing to `/tilt` instead
+- [x] **Group tilt** `POST /api/groups/{name}/tilt` — skip type-1/3 devices in mixed groups
+- [x] **CLI** `ee blinds tilt <device> <value>` for type-7 devices (steps: 0, 30-100 by 10, matching the web UI)
+- [x] **Remove/replace** `_map_percent_for_type` and the mixed-type `_control_many` path — deleted, along with the now-unused `control_many_varied`
+- [ ] **State parsing** — `DOWN:X$` for type-7 means tilt=X (direction field is informational only, not a position); `parse_blind_value` already handles this correctly but callers should not treat `direction` as a position indicator
+
 ### Todo
 - [x] **Group roles in config** — each `[groups]` entry declares its role (`room` | `floor` | `tag`) via an inline table in `devices.toml`; frontend reads the role instead of guessing from hardcoded JS lists. See [ADR-0002](docs/adr/0002-group-roles-declared-in-config.md). (A Room *holding Devices of any kind* — Blinds + its Unit — is still pending under Gap 2.)
 - [ ] **Last-seen health** — there is **no** per-Blind reachability from the gateway (see Protocol research). Health = *last-seen age* derived from each event's `inserttime`; flag Devices past a threshold. Note the signal differs by kind: for Units/Gateway it's last successful poll (true liveness), for an individual Blind it's last activity (large age is normal).
-- [ ] Type-7 tilt blind percentage mapping — physically test Salon devices (IDs 9, 10, 11) to determine how % commands behave vs roller shutters; infrastructure already in place (`_map_percent_for_type` + `control_many_varied`)
+- [x] Type-7 tilt blind percentage mapping — **resolved via live testing + HA integration source.** See Protocol research below. Core changes to API/CLI still needed (see Bugs).
 - [ ] README: setup instructions (docker compose, env vars, devices.toml)
 
 ### Later
@@ -28,6 +38,12 @@
 ### Protocol research
 - **Resolved — no reachability signal.** `current_state` returns a list of *events*, each `{device_id, value, event_number, inserttime, …}` — the last-known event per device. There is **no** `reachable`/`online`/`rssi` field. Blinds emit events only on command, so `inserttime` = "last commanded", not "alive now". Polling Blinds on a heartbeat adds nothing.
 - **Note — native places/groups.** `devices_list` carries `assigned_place_ids` and `assigned_group_ids`: the gateway has its *own* rooms/groups, parallel to our `[groups]`. Consider reusing them when wiring Rooms.
+- **Resolved — type-7 (COSMO_CZR) command model.** Confirmed via live testing on Salon Kominek devices (IDs 9, 10, 11) + `zpieslak/mobilus-client-home-assistant` source (`cover.py`, `const.py`):
+  - **Type 1/3 (SENSO/CMR, roller shutters):** `X%` = position (0=open, 100=closed); UP/DOWN/STOP = movement direction. No tilt.
+  - **Type 7 (COSMO_CZR, tilt blinds):** `X%` = **tilt** command (NOT position). Position only moves via UP/DOWN/STOP — there is no percentage-based position command.
+  - **Tilt range (type 7):** `0$`–`29$` = fully closed; `30$` = first visible slat opening; `100$` = fully open. Intermediate values give visible gradations (only 3–4 perceptually distinct steps in practice).
+  - **Direction matters for tilt:** `DOWN:X$` = slats open at X; `UP:X$` = slats always fully closed regardless of X. The gateway always appends last-known tilt to any command reply (e.g. sending `UP` yields state `UP:50$`).
+  - **State format:** `DOWN:X$` (direction:tilt) — `parse_blind_value()` already handles this; `direction` field is informational, not a position.
 - [ ] Document full MQTT message flow (connect, subscribe, publish, login handshake, command/response)
 - [ ] Understand what the Mobilus Dom mobile app does differently (same commands? polling frequency? reconnect behaviour?)
 
