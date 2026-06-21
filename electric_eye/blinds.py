@@ -51,10 +51,30 @@ class BlindsClient:
         log.debug("Batching %d commands in one connection", len(commands))
         return self._call(commands)
 
-    def control_many_varied(self, commands: list[tuple[str, str]]) -> list[dict]:
-        """Send different values to different devices in one connection.
-        commands: [(device_id, value), ...]
-        """
-        calls = [("call_events", {"device_id": did, "value": val}) for did, val in commands]
-        log.debug("Batching %d varied commands in one connection", len(calls))
-        return self._call(calls)
+
+def parse_blind_value(raw: str) -> dict:
+    """Parse a gateway value string into structured fields.
+
+    Observed formats:
+      "50%:100$"     → {position: 50, tilt: 100}   (type-7 tilt blind)
+      "100%"         → {position: 100}              (shutter)
+      "DOWN:0$"      → {direction: "DOWN", tilt: 0} (tilt blind fully down)
+      "NO_CONNECTION"→ {offline: True}
+    """
+    if raw == "NO_CONNECTION":
+        return {"offline": True}
+
+    result: dict = {}
+    pos_part = raw
+
+    if ":" in raw:
+        pos_part, tilt_part = raw.split(":", 1)
+        if tilt_part.endswith("$"):
+            result["tilt"] = int(tilt_part[:-1])
+
+    if pos_part.endswith("%"):
+        result["position"] = int(pos_part[:-1])
+    elif pos_part in ("UP", "DOWN", "STOP"):
+        result["direction"] = pos_part
+
+    return result

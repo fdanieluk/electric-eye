@@ -12,6 +12,8 @@ from electric_eye.config import load_ac, load_devices, load_group_roles, load_gr
 
 load_dotenv()
 
+TILT_STEPS = {0, 30, 40, 50, 60, 70, 80, 90, 100}
+
 
 def setup_logging(verbose: bool) -> None:
     level = logging.DEBUG if verbose else logging.WARNING
@@ -163,6 +165,27 @@ def set_position(device, percent):
     client = get_blinds_client()
     device_id = resolve_device_id(client, device)
     data = client.control(device_id, f"{percent}%")
+    click.echo(json.dumps(data, indent=2))
+
+
+@blinds.command("tilt")
+@click.argument("device")
+@click.argument("value", type=int)
+def tilt(device, value):
+    """Set tilt angle on a type-7 blind. VALUE must be one of: 0, 30-100 (step 10). DEVICE can be a name or numeric ID."""
+    if value not in TILT_STEPS:
+        click.echo(f"Value must be one of: {sorted(TILT_STEPS)}.", err=True)
+        sys.exit(1)
+
+    client = get_blinds_client()
+    device_id = resolve_device_id(client, device)
+    devices = get_all_devices(client)
+    dtype = next((d["type"] for d in devices if str(d["id"]) == device_id), None)
+    if dtype != 7:
+        click.echo(f"Device '{device}' is not a type-7 tilt blind (type={dtype}).", err=True)
+        sys.exit(1)
+
+    data = client.control(device_id, f"{value}%")
     click.echo(json.dumps(data, indent=2))
 
 

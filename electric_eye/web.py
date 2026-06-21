@@ -89,6 +89,12 @@ async def device_stop(device_id: str):
 
 @app.post("/api/devices/{device_id}/set")
 async def device_set(device_id: str, body: SetPositionBody):
+    types = await _get_device_types()
+    if types.get(device_id) == 7:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Device {device_id} is a type-7 tilt blind; use /tilt instead",
+        )
     return await _control(device_id, f"{body.percent}%")
 
 
@@ -125,35 +131,9 @@ async def _get_device_types() -> dict[str, int]:
     return _device_types_cache
 
 
-def _map_percent_for_type(percent: int, device_type: int) -> str:
-    """Map user-facing percentage to API value based on device type.
-
-    For type 7 (tilt blind), percentage mapping may differ from roller shutters.
-    Currently passthrough — adjust after physical experiments with type-7 devices.
-    """
-    # TODO: After experimenting with type-7 devices, adjust mapping here.
-    # For now, all types use the same percentage directly.
-    return f"{percent}%"
-
-
 async def _control_many(device_ids: list[str], value: str):
     client = get_client()
     try:
-        # If this is a percentage command and we have mixed types, send per-type values
-        if value.endswith("%") and value[:-1].isdigit():
-            types = await _get_device_types()
-            percent = int(value[:-1])
-            has_mixed = len({types.get(did, 1) for did in device_ids}) > 1
-            if has_mixed:
-                commands = []
-                for did in device_ids:
-                    dtype = types.get(did, 1)
-                    mapped = _map_percent_for_type(percent, dtype)
-                    commands.append((did, mapped))
-                data = await asyncio.to_thread(
-                    client.control_many_varied, commands
-                )
-                return {"ok": True, "response": data}
         data = await asyncio.to_thread(client.control_many, device_ids, value)
         return {"ok": True, "response": data}
     except Exception as e:
@@ -187,7 +167,12 @@ async def group_stop(group_name: str):
 
 @app.post("/api/groups/{group_name}/set")
 async def group_set(group_name: str, body: SetPositionBody):
-    return await _control_many(_resolve_group(group_name), f"{body.percent}%")
+    device_ids = _resolve_group(group_name)
+    types = await _get_device_types()
+    position_ids = [did for did in device_ids if types.get(did) != 7]
+    if not position_ids:
+        raise HTTPException(status_code=400, detail=f"Group '{group_name}' has no position-capable devices")
+    return await _control_many(position_ids, f"{body.percent}%")
 
 
 @app.post("/api/groups/{group_name}/tilt")
