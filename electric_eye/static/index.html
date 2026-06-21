@@ -255,11 +255,7 @@
    ===================================================================== */
 
 /* ---- config: adjust to match your devices.toml -------------------- */
-/* Group ROLE (room/floor/tag) is declared in devices.toml and read from the
-   API — no name lists here. SHUTTER_GROUPS is separate: it's shutter *kind*
-   detection (which devices are shutters) for the Shutters filter, still
-   name-based pending the device-type rework. */
-const SHUTTER_GROUPS = ["shutters", "rolety", "shutter"];
+/* Group ROLE (room/floor/tag) is declared in devices.toml and read from the API. */
 const TYPE_LABEL = { 1: "roller", 3: "roller", 7: "tilt blind" };
 const POLL_MS = 6000;
 
@@ -278,7 +274,7 @@ let groups = {};          // { name: { role, devices:[idStr,...] } }
 let devices = [];         // [{id,name,type}]
 let stateData = {};       // { idStr: { value } }
 let nameOf = {}, typeOf = {};
-let filter = "all";       // all | blinds | shutters | climate
+let filter = "blinds";    // blinds | climate
 const expanded = new Set();
 
 /* ---- AC state ----------------------------------------------------- */
@@ -313,18 +309,9 @@ async function loadAll() {
 }
 
 /* ---- helpers ------------------------------------------------------ */
-const lc = (s) => String(s).toLowerCase();
 function roleOf(name)      { return (groups[name] && groups[name].role) || "room"; }
 function groupDevices(name) { return (groups[name] && groups[name].devices) || []; }
 function isTag(name)    { return roleOf(name) === "tag"; }
-function shutterIds() {
-  const ids = new Set();
-  for (const n of Object.keys(groups)) if (SHUTTER_GROUPS.includes(lc(n))) groupDevices(n).forEach((i) => ids.add(String(i)));
-  return ids;
-}
-function deviceKind(id) {           // 'shutter' | 'blind'  (climate handled separately)
-  return shutterIds().has(String(id)) ? "shutter" : "blind";
-}
 function openPct(id) {              // from state → % open (null if unknown)
   const s = stateData[String(id)] || {};
   return s.position != null ? s.position : null;
@@ -342,9 +329,8 @@ function groupHasPosition(name) { return groupDevices(name).some((id) => typeOf[
 function rooms() {  // [name, deviceIds[]] for groups with the room role
   return Object.keys(groups).filter((n) => roleOf(n) === "room").map((n) => [n, groupDevices(n)]);
 }
-function devicesIn(ids, kindFilter) {
-  return ids.map(String).map((id) => ({ id, name: nameOf[id] || ("#" + id), type: typeOf[id], kind: deviceKind(id) }))
-            .filter((d) => !kindFilter || d.kind === kindFilter);
+function devicesIn(ids) {
+  return ids.map(String).map((id) => ({ id, name: nameOf[id] || ("#" + id), type: typeOf[id] }));
 }
 function avgClosed(ids) {
   const vals = ids.map((id) => closedPct(id)).filter((v) => v != null);
@@ -441,13 +427,10 @@ function render() {
   app.innerHTML = "";
 
   if (filter === "climate") { renderClimate(); return; }
-  if (filter === "shutters" && shutterIds().size === 0) { app.appendChild(shutterHint()); return; }
-
-  const kindFilter = filter === "blinds" ? "blind" : filter === "shutters" ? "shutter" : null;
 
   // floors (whole-floor quick controls)
   const floors = Object.keys(groups).filter((n) => roleOf(n) === "floor")
-    .map((n) => [n, devicesIn(groupDevices(n), kindFilter)]).filter(([, d]) => d.length);
+    .map((n) => [n, devicesIn(groupDevices(n))]).filter(([, d]) => d.length);
   if (floors.length) {
     app.appendChild(sectionTitle("Whole floor"));
     const g = el("div", "grid");
@@ -456,8 +439,8 @@ function render() {
   }
 
   // rooms
-  const rs = rooms().map(([n, ids]) => [n, devicesIn(ids, kindFilter)]).filter(([, d]) => d.length);
-  app.appendChild(sectionTitle(kindFilter ? (kindFilter === "shutter" ? "Shutters by room" : "Blinds by room") : "Rooms"));
+  const rs = rooms().map(([n, ids]) => [n, devicesIn(ids)]).filter(([, d]) => d.length);
+  app.appendChild(sectionTitle("Rooms"));
   if (!rs.length) { app.appendChild(el("div", "empty", "No matching devices.")); }
   else {
     const g = el("div", "grid");
@@ -468,7 +451,7 @@ function render() {
 
 function renderChips() {
   const chips = document.getElementById("chips");
-  const defs = [["all", "All"], ["blinds", "Blinds"], ["shutters", "Shutters"], ["climate", "Climate"]];
+  const defs = [["blinds", "Blinds"], ["climate", "Climate"]];
   chips.innerHTML = "";
   defs.forEach(([id, label]) => {
     const b = el("button", "chip", label);
@@ -760,16 +743,6 @@ function tempStepper(card, unit, s) {
     mkBtn("step", "+", () => step(0.5)),
   );
   return wrap;
-}
-
-function shutterHint() {
-  const d = el("div", "hint");
-  d.innerHTML = `<div style="font-weight:650;color:var(--fg);margin-bottom:.3rem">No shutters tagged yet</div>
-    The gateway reports blinds and shutters the same way, so electric-eye can't tell them apart automatically.
-    Tag them in <code>devices.toml</code> to enable this filter (and the future windy "blinds-only" rule):
-    <pre class="mono" style="margin:.6rem 0 0;white-space:pre-wrap;font-size:.8rem">[groups]
-shutters = [13, 27]   # device ids that are shutters</pre>`;
-  return d;
 }
 
 /* ---- connection indicator + theme --------------------------------- */
